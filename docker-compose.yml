@@ -1,0 +1,13 @@
+﻿services:
+  chatbot:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    # ports sengaja tidak dibuka; akses hanya dari backend di network Docker.
+    networks:
+      - carapp-net
+
+networks:
+  carapp-net:
+    name: carapp-net
+    external: true

@@ -1,0 +1,10 @@
+﻿# Versi diuji di Python 3.10 (Windows) dan kompatibel dengan Python 3.11 (Docker)
+fastapi==0.162.5
+uvicorn==0.54.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+
+# LangChain & Gemini (hanya generasi jawaban; retrieval ada di backend)
+langchain==1.4.10
+langchain-core==1.7.7
+langchain-google-genai==4.4.3
