@@ -57,6 +57,64 @@ class PureFunctionTests(unittest.TestCase):
                 question="cek", sensor_data={f"s{i}": i for i in range(21)}
             )
         self.assertIn("KONTEKS DOKUMEN", main.SYSTEM_PROMPT)
+        self.assertIn("WAJIB jawab", main.SYSTEM_PROMPT)
+        self.assertIn("tidak tercantum di dokumen", main.SYSTEM_PROMPT)
+
+    def test_history_validation(self):
+        req = main.ChatRequest(
+            question="Kalau harganya?",
+            history=[
+                {"role": "user", "content": "Berapa kapasitas tangki Avanza?"},
+                {"role": "assistant", "content": "43 liter."},
+            ],
+        )
+        self.assertEqual([item.role for item in req.history], ["user", "assistant"])
+        self.assertEqual(main.ChatRequest(question="cek").history, [])
+
+        with self.assertRaises(ValidationError):
+            main.HistoryMessage(role="system", content="x")
+        with self.assertRaises(ValidationError):
+            main.HistoryMessage(role="user", content="")
+        with self.assertRaises(ValidationError):
+            main.HistoryMessage(role="user", content="x" * 2001)
+        with self.assertRaises(ValidationError):
+            main.ChatRequest(
+                question="cek",
+                history=[{"role": "user", "content": "x"}] * 11,
+            )
+
+        invalid_orders = [
+            [{"role": "assistant", "content": "x"}],
+            [{"role": "user", "content": "x"}],
+            [
+                {"role": "user", "content": "x"},
+                {"role": "user", "content": "y"},
+            ],
+            [
+                {"role": "user", "content": "x"},
+                {"role": "assistant", "content": "y"},
+                {"role": "assistant", "content": "z"},
+            ],
+        ]
+        for history in invalid_orders:
+            with self.assertRaises(ValidationError):
+                main.ChatRequest(question="cek", history=history)
+
+        long_history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 900}
+            for i in range(10)
+        ]
+        with self.assertRaises(ValidationError):
+            main.ChatRequest(question="cek", history=long_history)
+        ok_history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 800}
+            for i in range(10)
+        ]
+        self.assertEqual(len(main.ChatRequest(question="cek", history=ok_history).history), 10)
+
+        self.assertIn("BUKAN sumber fakta", main.SYSTEM_PROMPT)
+        self.assertIn("RIWAYAT PERCAKAPAN", main.SYSTEM_PROMPT)
+        self.assertIn("[Dokumen N] dari konteks saat ini", main.SYSTEM_PROMPT)
 
     def test_documents_validation(self):
         req = main.ChatRequest(
@@ -161,12 +219,73 @@ class PureFunctionTests(unittest.TestCase):
         self.assertEqual(main.response_text(42), "42")
 
 
+class _RecordingLLM:
+    def __init__(self):
+        self.messages = []
+
+    async def ainvoke(self, messages):
+        self.messages = messages
+        return SimpleNamespace(content="Jawaban [Dokumen 1].")
+
+
 class AnswerEndpointUnitTests(unittest.IsolatedAsyncioTestCase):
     async def test_refuses_without_documents(self):
         request = SimpleNamespace(state=SimpleNamespace())
         response = await main.answer(main.ChatRequest(question="Apa itu DOHC?"), request)
         self.assertEqual(response.sources, [])
         self.assertIn("tidak tersedia", response.reply)
+
+    async def test_history_becomes_previous_turns(self):
+        request = SimpleNamespace(state=SimpleNamespace())
+        llm = _RecordingLLM()
+        previous_llm = getattr(main.app.state, "llm", None)
+        main.app.state.llm = llm
+        try:
+            response = await main.answer(
+                main.ChatRequest(
+                    question="Kalau harganya?",
+                    history=[
+                        {"role": "user", "content": "Berapa kapasitas tangki Avanza?"},
+                        {"role": "assistant", "content": "43 liter."},
+                    ],
+                    documents=[
+                        {"judul_utama": "A", "source": "a.md", "content": "Harga 200 juta"}
+                    ],
+                ),
+                request,
+            )
+        finally:
+            main.app.state.llm = previous_llm
+
+        self.assertEqual(response.reply, "Jawaban.")
+        roles = [(type(m).__name__, m.content) for m in llm.messages]
+        self.assertEqual(roles[0][0], "SystemMessage")
+        self.assertEqual(roles[1], ("HumanMessage", "Berapa kapasitas tangki Avanza?"))
+        self.assertEqual(roles[2], ("AIMessage", "43 liter."))
+        self.assertEqual(roles[3][0], "HumanMessage")
+        self.assertIn("Kalau harganya?", roles[3][1])
+        self.assertIn("KONTEKS DOKUMEN", roles[3][1])
+
+    async def test_without_history_messages_unchanged(self):
+        request = SimpleNamespace(state=SimpleNamespace())
+        llm = _RecordingLLM()
+        previous_llm = getattr(main.app.state, "llm", None)
+        main.app.state.llm = llm
+        try:
+            await main.answer(
+                main.ChatRequest(
+                    question="Apa itu DOHC?",
+                    documents=[{"judul_utama": "A", "source": "a.md", "content": "isi"}],
+                ),
+                request,
+            )
+        finally:
+            main.app.state.llm = previous_llm
+
+        self.assertEqual(
+            [type(m).__name__ for m in llm.messages],
+            ["SystemMessage", "HumanMessage"],
+        )
 
 
 if __name__ == "__main__":
